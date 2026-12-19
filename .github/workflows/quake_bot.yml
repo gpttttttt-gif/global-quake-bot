@@ -41,7 +41,7 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           MAP_MODE: "photo"      # برای لوکیشن تلگرام به "location" تغییر دهید
-          MIN_MAGNITUDE: "5.0"   # حداقل بزرگی به ریشتر
+          MIN_MAGNITUDE: "4.0"   # حداقل بزرگی به ریشتر
           MAP_ZOOM: "6"
           TEST_MODE: ${{ inputs.test_mode || 'false' }}
         run: python bot.py
