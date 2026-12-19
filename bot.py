@@ -10,16 +10,19 @@ BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 CHAT_ID = os.environ["CHAT_ID"].strip()
 
 MAP_MODE = os.environ.get("MAP_MODE", "photo").strip().lower()  # "photo" یا "location"
-MIN_MAGNITUDE = float(os.environ.get("MIN_MAGNITUDE", "5.0"))
+MIN_MAGNITUDE = float(os.environ.get("MIN_MAGNITUDE", "4.0"))
 MAP_ZOOM = int(os.environ.get("MAP_ZOOM", "6"))
 TEST_MODE = os.environ.get("TEST_MODE", "false").strip().lower() == "true"
+
+# جلوگیری از ارسال زلزله‌های قدیمی (به‌خصوص هنگام پایین آوردن آستانه ریشتر)
+MAX_AGE_MINUTES = 120
 
 STATE_FILE = "sent_quakes.json"
 USGS_URL = "https://earthquake.usgs.gov/fdsnws/event/1/query"
 PARAMS = {
     "format": "geojson",
     "minmagnitude": MIN_MAGNITUDE,
-    "limit": 20,
+    "limit": 40,
 }
 
 TEHRAN_TZ = timezone(timedelta(hours=3, minutes=30))
@@ -36,8 +39,9 @@ def load_sent_ids() -> list:
 
 
 def save_sent_ids(ids: list):
+    # نگهداری ۱۰۰۰ رکورد آخر (مناسب حجم بالاتر زلزله‌های ۴ ریشتر به بالا)
     with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(ids[-500:], f, ensure_ascii=False, indent=2)
+        json.dump(ids[-1000:], f, ensure_ascii=False, indent=2)
 
 
 def get_severity_badge(mag: float) -> str:
@@ -45,7 +49,9 @@ def get_severity_badge(mag: float) -> str:
         return "🔴 <b>زلزله شدید</b>"
     if mag >= 5.5:
         return "🟠 <b>زلزله قوی</b>"
-    return "🟡 <b>گزارش زلزله</b>"
+    if mag >= 4.5:
+        return "🟡 <b>زلزله متوسط</b>"
+    return "🟢 <b>گزارش زلزله</b>"
 
 
 def generate_epicenter_map(lat: float, lon: float, mag: float) -> BytesIO:
@@ -58,10 +64,18 @@ def generate_epicenter_map(lat: float, lon: float, mag: float) -> BytesIO:
         headers={"User-Agent": "GlobalQuakeTelegramBot/1.0"},
     )
 
-    outer_diameter = 30 if mag >= 6.5 else (22 if mag >= 5.5 else 16)
+    if mag >= 6.5:
+        outer_diameter = 30
+    elif mag >= 5.5:
+        outer_diameter = 24
+    elif mag >= 4.5:
+        outer_diameter = 18
+    else:
+        outer_diameter = 14
+
     m.add_marker(CircleMarker((lon, lat), "#E53935", outer_diameter))
-    m.add_marker(CircleMarker((lon, lat), "#FFFFFF", 10))
-    m.add_marker(CircleMarker((lon, lat), "#B71C1C", 6))
+    m.add_marker(CircleMarker((lon, lat), "#FFFFFF", 9))
+    m.add_marker(CircleMarker((lon, lat), "#B71C1C", 5))
 
     image = m.render(zoom=MAP_ZOOM)
     buf = BytesIO()
@@ -172,7 +186,7 @@ def main():
     sent_ids = load_sent_ids()
     sent_set = set(sent_ids)
 
-    # حالت تست دستی: آخرین زلزله را همین لحظه می‌فرستد و وضعیت اولیه را ذخیره می‌کند
+    # حالت تست دستی
     if TEST_MODE:
         latest = earthquakes[0]
         send_earthquake_alert(latest)
@@ -183,7 +197,7 @@ def main():
             save_sent_ids(sent_ids)
         return
 
-    # اولین اجرای خودکار: فقط رکوردهای قدیمی را ثبت می‌کند تا کانال اسپم نشود
+    # اولین اجرای خودکار (اگر فایل وضعیت وجود نداشت)
     if not sent_ids:
         for eq in reversed(earthquakes):
             sent_ids.append(eq["id"])
@@ -191,20 +205,37 @@ def main():
         print(f"اجرای اولیه انجام شد. {len(sent_ids)} زلزله قبلی ثبت شد.")
         return
 
-    # بررسی و ارسال زلزله‌های جدید
+    now_ms = time.time() * 1000
     new_count = 0
+    state_changed = False
+
     for eq in reversed(earthquakes):
         eq_id = eq["id"]
-        if eq_id not in sent_set:
-            send_earthquake_alert(eq)
+        if eq_id in sent_set:
+            continue
+
+        time_ms = eq.get("properties", {}).get("time") or 0
+        age_minutes = (now_ms - time_ms) / 60000
+
+        # اگر زلزله قدیمی‌تر از ۲ ساعت باشد، فقط ثبت می‌شود تا کانال اسپم نشود
+        if age_minutes > MAX_AGE_MINUTES:
             sent_ids.append(eq_id)
             sent_set.add(eq_id)
-            new_count += 1
-            print(f"ارسال شد: {eq_id} ({eq['properties'].get('place')})")
-            time.sleep(2)
+            state_changed = True
+            continue
+
+        send_earthquake_alert(eq)
+        sent_ids.append(eq_id)
+        sent_set.add(eq_id)
+        state_changed = True
+        new_count += 1
+        print(f"ارسال شد: {eq_id} ({eq['properties'].get('place')})")
+        time.sleep(2)
+
+    if state_changed:
+        save_sent_ids(sent_ids)
 
     if new_count > 0:
-        save_sent_ids(sent_ids)
         print(f"مجموعاً {new_count} زلزله جدید ارسال و ذخیره شد.")
     else:
         print("زلزله جدیدی ثبت نشده است.")
