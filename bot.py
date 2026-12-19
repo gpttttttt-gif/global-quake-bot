@@ -6,8 +6,8 @@ from datetime import datetime, timezone, timedelta
 import requests
 
 # خواندن تنظیمات از GitHub Secrets و متغیرهای محیطی
-BOT_TOKEN = os.environ["9022204867:AAGeIYgToIhcdfgM-EUmM2nckPrSehI5zx8"].strip()
-CHAT_ID = os.environ["@Earthquake_news1"].strip()
+BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
+CHAT_ID = os.environ["CHAT_ID"].strip()
 
 MAP_MODE = os.environ.get("MAP_MODE", "photo").strip().lower()  # "photo" یا "location"
 MIN_MAGNITUDE = float(os.environ.get("MIN_MAGNITUDE", "5.0"))
