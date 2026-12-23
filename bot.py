@@ -4,19 +4,27 @@ import time
 from io import BytesIO
 from datetime import datetime, timezone, timedelta
 import requests
+from PIL import ImageDraw, ImageFont
 
-# خواندن تنظیمات از GitHub Secrets و متغیرهای محیطی
+# در مخزن تلگرام روی "telegram" بماند؛ در مخزن بله این مقدار را به "bale" تغییر دهید
+PLATFORM = os.environ.get("PLATFORM", "telegram").strip().lower()
+
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 CHAT_ID = os.environ["CHAT_ID"].strip()
 
-MAP_MODE = os.environ.get("MAP_MODE", "photo").strip().lower()  # "photo" یا "location"
+CHANNEL_HANDLE = "@earthquake_news" if PLATFORM == "bale" else "@Earthquake_news1"
+API_BASE = (
+    f"https://tapi.bale.ai/bot{BOT_TOKEN}"
+    if PLATFORM == "bale"
+    else f"https://api.telegram.org/bot{BOT_TOKEN}"
+)
+
+MAP_MODE = os.environ.get("MAP_MODE", "photo").strip().lower()
 MIN_MAGNITUDE = float(os.environ.get("MIN_MAGNITUDE", "4.0"))
 MAP_ZOOM = int(os.environ.get("MAP_ZOOM", "6"))
 TEST_MODE = os.environ.get("TEST_MODE", "false").strip().lower() == "true"
 
-# جلوگیری از ارسال زلزله‌های قدیمی (به‌خصوص هنگام پایین آوردن آستانه ریشتر)
 MAX_AGE_MINUTES = 120
-
 STATE_FILE = "sent_quakes.json"
 USGS_URL = "https://earthquake.usgs.gov/fdsnws/event/1/query"
 PARAMS = {
@@ -26,6 +34,14 @@ PARAMS = {
 }
 
 TEHRAN_TZ = timezone(timedelta(hours=3, minutes=30))
+
+
+def b(text: str) -> str:
+    return f"*{text}*" if PLATFORM == "bale" else f"<b>{text}</b>"
+
+
+def link(label: str, url: str) -> str:
+    return f"[{label}]({url})" if PLATFORM == "bale" else f"<a href='{url}'>{label}</a>"
 
 
 def load_sent_ids() -> list:
@@ -39,30 +55,89 @@ def load_sent_ids() -> list:
 
 
 def save_sent_ids(ids: list):
-    # نگهداری ۱۰۰۰ رکورد آخر (مناسب حجم بالاتر زلزله‌های ۴ ریشتر به بالا)
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(ids[-1000:], f, ensure_ascii=False, indent=2)
 
 
 def get_severity_badge(mag: float) -> str:
     if mag >= 6.5:
-        return "🔴 <b>زلزله شدید</b>"
+        return f"🔴 {b('زلزله شدید')}"
     if mag >= 5.5:
-        return "🟠 <b>زلزله قوی</b>"
+        return f"🟠 {b('زلزله قوی')}"
     if mag >= 4.5:
-        return "🟡 <b>زلزله متوسط</b>"
-    return "🟢 <b>گزارش زلزله</b>"
+        return f"🟡 {b('زلزله متوسط')}"
+    return f"🟢 {b('گزارش زلزله')}"
+
+
+def load_watermark_font(size: int = 15):
+    font_paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]
+    for path in font_paths:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                pass
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def add_channel_watermark(image, handle: str):
+    """افزودن واترمارک مینیمال آیدی کانال در پایین سمت چپ تصویر"""
+    draw = ImageDraw.Draw(image, "RGBA")
+    font = load_watermark_font(15)
+
+    bbox = draw.textbbox((0, 0), handle, font=font)
+    text_w = bbox[2] - bbox[0]
+    text_h = bbox[3] - bbox[1]
+
+    pad_x = 12
+    pad_y = 7
+    dot_size = 8
+    dot_gap = 8
+
+    pill_w = pad_x + dot_size + dot_gap + text_w + pad_x
+    pill_h = text_h + pad_y * 2
+
+    margin = 14
+    x1 = margin
+    y2 = image.height - margin
+    y1 = y2 - pill_h
+    x2 = x1 + pill_w
+
+    draw.rounded_rectangle(
+        (x1, y1, x2, y2),
+        radius=pill_h // 2,
+        fill=(15, 23, 42, 205),
+        outline=(255, 255, 255, 55),
+        width=1,
+    )
+
+    dot_x = x1 + pad_x
+    dot_y = y1 + (pill_h - dot_size) // 2
+    draw.ellipse(
+        (dot_x, dot_y, dot_x + dot_size, dot_y + dot_size),
+        fill=(239, 68, 68, 255),
+    )
+
+    text_x = dot_x + dot_size + dot_gap - bbox[0]
+    text_y = y1 + (pill_h - text_h) // 2 - bbox[1]
+    draw.text((text_x, text_y), handle, font=font, fill=(248, 250, 252, 245))
 
 
 def generate_epicenter_map(lat: float, lon: float, mag: float) -> BytesIO:
     from staticmap import StaticMap, CircleMarker
 
-    # استفاده از نقشه رایگان Esri World Topo (بدون نیاز به API Key)
     m = StaticMap(
         800,
         450,
         url_template="https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
-        headers={"User-Agent": "GlobalQuakeTelegramBot/1.0"},
+        headers={"User-Agent": "GlobalQuakeBot/1.0"},
     )
 
     if mag >= 6.5:
@@ -79,33 +154,41 @@ def generate_epicenter_map(lat: float, lon: float, mag: float) -> BytesIO:
     m.add_marker(CircleMarker((lon, lat), "#B71C1C", 5))
 
     image = m.render(zoom=MAP_ZOOM)
+    add_channel_watermark(image, CHANNEL_HANDLE)
+
     buf = BytesIO()
     image.save(buf, format="PNG")
     buf.seek(0)
     return buf
 
+
 def send_text_message(text: str, reply_to_message_id: int | None = None):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    url = f"{API_BASE}/sendMessage"
     payload = {
         "chat_id": CHAT_ID,
         "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
     }
+    if PLATFORM != "bale":
+        payload["parse_mode"] = "HTML"
+        payload["disable_web_page_preview"] = True
     if reply_to_message_id:
         payload["reply_to_message_id"] = reply_to_message_id
 
-    resp = requests.post(url, json=payload, timeout=15)
+    resp = requests.post(url, json=payload, timeout=25)
+    if not resp.ok:
+        print("پیام خطا:", resp.text)
     resp.raise_for_status()
 
 
 def send_location_with_details(lat: float, lon: float, text: str):
-    loc_url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendLocation"
+    loc_url = f"{API_BASE}/sendLocation"
     resp = requests.post(
         loc_url,
         json={"chat_id": CHAT_ID, "latitude": lat, "longitude": lon},
-        timeout=15,
+        timeout=25,
     )
+    if not resp.ok:
+        print("پیام خطای لوکیشن:", resp.text)
     resp.raise_for_status()
 
     loc_message_id = resp.json().get("result", {}).get("message_id")
@@ -115,22 +198,26 @@ def send_location_with_details(lat: float, lon: float, text: str):
 def send_photo_with_caption(lat: float, lon: float, mag: float, caption: str):
     try:
         img_buf = generate_epicenter_map(lat, lon, mag)
-        url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
+        url = f"{API_BASE}/sendPhoto"
         files = {"photo": ("epicenter.png", img_buf, "image/png")}
         data = {
             "chat_id": CHAT_ID,
             "caption": caption,
-            "parse_mode": "HTML",
         }
-        resp = requests.post(url, data=data, files=files, timeout=25)
+        if PLATFORM != "bale":
+            data["parse_mode"] = "HTML"
+
+        resp = requests.post(url, data=data, files=files, timeout=30)
+        if not resp.ok:
+            print("پیام خطای عکس:", resp.text)
         resp.raise_for_status()
     except Exception as e:
-        print(f"خطا در ساخت تصویر نقشه ({e})؛ ارسال به صورت متنی...")
+        print(f"خطا در ساخت یا ارسال تصویر نقشه ({e})؛ ارسال به صورت متنی...")
         send_text_message(caption)
 
 
 def fetch_earthquakes() -> list:
-    resp = requests.get(USGS_URL, params=PARAMS, timeout=15)
+    resp = requests.get(USGS_URL, params=PARAMS, timeout=20)
     resp.raise_for_status()
     return resp.json().get("features", [])
 
@@ -154,17 +241,19 @@ def format_message(feature: dict) -> tuple[str, float, float, float]:
     maps_url = f"https://www.google.com/maps?q={lat},{lon}"
 
     badge = get_severity_badge(mag)
-    tsunami_line = "\n🌊 <b>هشدار سونامی:</b> فعال شده است!\n" if tsunami else ""
-    details_link = f" | 📊 <a href='{usgs_page}'>جزئیات USGS</a>" if usgs_page else ""
+    tsunami_line = f"\n🌊 {b('هشدار سونامی:')} فعال شده است!\n" if tsunami else ""
+    details_link = f" | 📊 {link('جزئیات USGS', usgs_page)}" if usgs_page else ""
 
     text = (
         f"{badge}\n\n"
-        f"📉 <b>بزرگی:</b> {mag:.1f} ریشتر\n"
-        f"📍 <b>موقعیت:</b> {place}\n"
-        f"⬇️ <b>عمق:</b> {depth:.1f} کیلومتر\n"
-        f"🕒 <b>زمان (تهران):</b> {time_tehran} ({time_utc})"
+        f"📉 {b('بزرگی:')} {mag:.1f} ریشتر\n"
+        f"📍 {b('موقعیت:')} {place}\n"
+        f"⬇️ {b('عمق:')} {depth:.1f} کیلومتر\n"
+        f"🕒 {b('زمان (تهران):')} {time_tehran} ({time_utc})"
         f"{tsunami_line}\n\n"
-        f"🗺 <a href='{maps_url}'>مشاهده در گوگل‌مپ</a>{details_link}"
+        f"🗺 {link('مشاهده در گوگل‌مپ', maps_url)}{details_link}\n"
+        f"──────────\n"
+        f"🌐 {CHANNEL_HANDLE}"
     )
     return text, lat, lon, mag
 
@@ -186,7 +275,6 @@ def main():
     sent_ids = load_sent_ids()
     sent_set = set(sent_ids)
 
-    # حالت تست دستی
     if TEST_MODE:
         latest = earthquakes[0]
         send_earthquake_alert(latest)
@@ -197,7 +285,6 @@ def main():
             save_sent_ids(sent_ids)
         return
 
-    # اولین اجرای خودکار (اگر فایل وضعیت وجود نداشت)
     if not sent_ids:
         for eq in reversed(earthquakes):
             sent_ids.append(eq["id"])
@@ -217,7 +304,6 @@ def main():
         time_ms = eq.get("properties", {}).get("time") or 0
         age_minutes = (now_ms - time_ms) / 60000
 
-        # اگر زلزله قدیمی‌تر از ۲ ساعت باشد، فقط ثبت می‌شود تا کانال اسپم نشود
         if age_minutes > MAX_AGE_MINUTES:
             sent_ids.append(eq_id)
             sent_set.add(eq_id)
