@@ -1,0 +1,32 @@
+name: Weekly Earthquake Digest
+
+on:
+  schedule:
+    # هر جمعه ساعت ۲۱:۰۰ به وقت تهران (17:30 UTC)
+    - cron: "30 17 * * 5"
+  workflow_dispatch:
+
+jobs:
+  send-weekly-digest:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run weekly digest
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          PLATFORM: "telegram"    # برای مخزن بله این مقدار را به "bale" تغییر دهید
+          MIN_MAGNITUDE: "4.0"
+        run: python weekly_digest.py
