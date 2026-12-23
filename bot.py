@@ -57,10 +57,11 @@ def get_severity_badge(mag: float) -> str:
 def generate_epicenter_map(lat: float, lon: float, mag: float) -> BytesIO:
     from staticmap import StaticMap, CircleMarker
 
+    # استفاده از نقشه رایگان Esri World Topo (بدون نیاز به API Key)
     m = StaticMap(
         800,
         450,
-        url_template="https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png",
+        url_template="https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
         headers={"User-Agent": "GlobalQuakeTelegramBot/1.0"},
     )
 
@@ -82,7 +83,6 @@ def generate_epicenter_map(lat: float, lon: float, mag: float) -> BytesIO:
     image.save(buf, format="PNG")
     buf.seek(0)
     return buf
-
 
 def send_text_message(text: str, reply_to_message_id: int | None = None):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
