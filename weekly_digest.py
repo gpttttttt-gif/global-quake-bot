@@ -3,13 +3,14 @@ from collections import Counter
 from datetime import datetime, timezone, timedelta
 from io import BytesIO
 import requests
-from PIL import ImageDraw
+from PIL import ImageDraw, ImageFont
 
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 CHAT_ID = os.environ["CHAT_ID"].strip()
-PLATFORM = os.environ.get("PLATFORM", "telegram").strip().lower()  # "telegram" یا "bale"
+PLATFORM = os.environ.get("PLATFORM", "telegram").strip().lower()
 MIN_MAGNITUDE = float(os.environ.get("MIN_MAGNITUDE", "4.0"))
 
+CHANNEL_HANDLE = "@earthquake_news" if PLATFORM == "bale" else "@Earthquake_news1"
 API_BASE = (
     f"https://tapi.bale.ai/bot{BOT_TOKEN}"
     if PLATFORM == "bale"
@@ -21,8 +22,115 @@ TEHRAN_TZ = timezone(timedelta(hours=3, minutes=30))
 
 
 def b(text: str) -> str:
-    """بولد کردن متن متناسب با فرمت تلگرام یا بله"""
     return f"*{text}*" if PLATFORM == "bale" else f"<b>{text}</b>"
+
+
+def load_watermark_font(size: int = 15):
+    font_paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]
+    for path in font_paths:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                pass
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def add_channel_watermark(image, handle: str):
+    """واترمارک آیدی کانال در پایین سمت چپ"""
+    draw = ImageDraw.Draw(image, "RGBA")
+    font = load_watermark_font(15)
+
+    bbox = draw.textbbox((0, 0), handle, font=font)
+    text_w = bbox[2] - bbox[0]
+    text_h = bbox[3] - bbox[1]
+
+    pad_x = 12
+    pad_y = 7
+    dot_size = 8
+    dot_gap = 8
+
+    pill_w = pad_x + dot_size + dot_gap + text_w + pad_x
+    pill_h = text_h + pad_y * 2
+
+    margin = 14
+    x1 = margin
+    y2 = image.height - margin
+    y1 = y2 - pill_h
+    x2 = x1 + pill_w
+
+    draw.rounded_rectangle(
+        (x1, y1, x2, y2),
+        radius=pill_h // 2,
+        fill=(15, 23, 42, 205),
+        outline=(255, 255, 255, 55),
+        width=1,
+    )
+
+    dot_x = x1 + pad_x
+    dot_y = y1 + (pill_h - dot_size) // 2
+    draw.ellipse(
+        (dot_x, dot_y, dot_x + dot_size, dot_y + dot_size),
+        fill=(239, 68, 68, 255),
+    )
+
+    text_x = dot_x + dot_size + dot_gap - bbox[0]
+    text_y = y1 + (pill_h - text_h) // 2 - bbox[1]
+    draw.text((text_x, text_y), handle, font=font, fill=(248, 250, 252, 245))
+
+
+def add_legend(image):
+    """راهنمای رنگ‌ها در پایین سمت راست با سبک هماهنگ با واترمارک"""
+    draw = ImageDraw.Draw(image, "RGBA")
+    font_sm = load_watermark_font(13)
+
+    legend_items = [
+        ("#D32F2F", "M6.0+"),
+        ("#F57C00", "M5.0-5.9"),
+        ("#FBC02D", "M4.0-4.9"),
+    ]
+    metrics = []
+    for _, label in legend_items:
+        bb = draw.textbbox((0, 0), label, font=font_sm)
+        metrics.append((bb[2] - bb[0], bb[3] - bb[1], bb[0], bb[1]))
+
+    gap = 14
+    dot_d = 10
+    dot_text_gap = 6
+    pad_x = 14
+    pill_h = 30
+    total_w = sum(dot_d + dot_text_gap + m[0] for m in metrics) + gap * (len(legend_items) - 1)
+    leg_w = total_w + pad_x * 2
+
+    margin = 14
+    lx2 = image.width - margin
+    lx1 = lx2 - leg_w
+    ly2 = image.height - margin
+    ly1 = ly2 - pill_h
+
+    draw.rounded_rectangle(
+        (lx1, ly1, lx2, ly2),
+        radius=pill_h // 2,
+        fill=(15, 23, 42, 205),
+        outline=(255, 255, 255, 55),
+        width=1,
+    )
+
+    cur_x = lx1 + pad_x
+    for (color, label), (tw, th, bx0, by0) in zip(legend_items, metrics):
+        dy = ly1 + (pill_h - dot_d) // 2
+        draw.ellipse((cur_x, dy, cur_x + dot_d, dy + dot_d), fill=color)
+        tx = cur_x + dot_d + dot_text_gap - bx0
+        ty = ly1 + (pill_h - th) // 2 - by0
+        draw.text((tx, ty), label, font=font_sm, fill=(248, 250, 252, 240))
+        cur_x += dot_d + dot_text_gap + tw + gap
 
 
 def fetch_weekly_earthquakes() -> tuple[list, datetime, datetime]:
@@ -62,7 +170,6 @@ def generate_world_map(features: list) -> BytesIO:
         headers={"User-Agent": "GlobalQuakeWeeklyBot/1.0"},
     )
 
-    # مرتب‌سازی از کوچک به بزرگ تا زلزله‌های شدیدتر روی بقیه دیده شوند
     sorted_features = sorted(
         features, key=lambda f: f.get("properties", {}).get("mag") or 0.0
     )
@@ -82,19 +189,8 @@ def generate_world_map(features: list) -> BytesIO:
             m.add_marker(CircleMarker((lon, lat), "#FBC02D", 6))
 
     image = m.render(zoom=2, center=(10, 15))
-
-    # افزودن راهنمای رنگ مینیمال در گوشه پایین-چپ نقشه
-    draw = ImageDraw.Draw(image, "RGBA")
-    draw.rounded_rectangle((16, 514, 290, 546), radius=8, fill=(20, 24, 30, 200))
-
-    legend_items = [
-        (30, "#D32F2F", "M6.0+"),
-        (115, "#F57C00", "M5.0-5.9"),
-        (212, "#FBC02D", "M4.0-4.9"),
-    ]
-    for x, color, label in legend_items:
-        draw.ellipse((x, 524, x + 12, 536), fill=color)
-        draw.text((x + 18, 524), label, fill=(255, 255, 255, 245))
+    add_channel_watermark(image, CHANNEL_HANDLE)
+    add_legend(image)
 
     buf = BytesIO()
     image.save(buf, format="PNG")
@@ -145,7 +241,9 @@ def build_report(features: list, start_utc: datetime, end_utc: datetime) -> str:
         f"  • عمق: {s_depth:.1f} کیلومتر | زمان: {s_time}\n\n"
         f"📍 {b('پرتکرارترین مناطق هفته:')}\n"
         f"{top_regions_text}\n\n"
-        f"📡 منبع: USGS"
+        f"📡 منبع: USGS\n"
+        f"──────────\n"
+        f"🌐 {CHANNEL_HANDLE}"
     )
 
 
